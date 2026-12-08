@@ -101,6 +101,7 @@ h1{margin:.6rem 0 0;font-size:clamp(1.8rem,8vw,2.8rem);letter-spacing:.14em;line
   <div id="actions">
     <button class="btn" id="place" disabled hidden>Colocar ruleta aquí</button>
     <button class="btn ghost" id="move" hidden>Volver a colocar</button>
+    <button class="btn" id="spinBtn" hidden>Girar la ruleta</button>
     <button class="btn ghost" id="back" hidden>Volver</button>
   </div>
   <div id="result" hidden>
@@ -319,7 +320,7 @@ $("place").addEventListener("click", () => { if (candidateReady && !placed) plac
 $("move").addEventListener("click", resetPlacement);
 $("replay").addEventListener("click", () => {
   $("result").hidden = true;
-  hint("Toca la pantalla para volver a girar.");
+  hint("Vuelve a girar la ruleta.");
 });
 // Los botones del overlay no deben disparar un giro WebXR.
 $("actions").addEventListener("beforexrselect", e => e.preventDefault());
@@ -446,11 +447,11 @@ async function startPreview() {
   scene.background = new THREE.Color(0x0b0b0e);
   await buildWheel();
   $("ui").hidden = false;
-  $("place").hidden = true; $("move").hidden = true; $("back").hidden = false;
-  root.visible = true;
+  $("place").hidden = true; $("move").hidden = true; $("back").hidden = false; $("spinBtn").hidden = false;
+  placed = true; root.visible = true;
   root.position.set(0, -.7, -2.4);
-  hint("Vista 3D sin cámara ni realidad aumentada. No entrega premios.");
-  renderer.setAnimationLoop(() => renderer.render(scene, camera));
+  hint("Arrastra para rotar la ruleta y toca Girar para jugar.");
+  renderer.setAnimationLoop(() => { tickSpin(); renderer.render(scene, camera); });
   let dragging = false, oldX = 0;
   renderer.domElement.addEventListener("pointerdown", e => { dragging = true; oldX = e.clientX; });
   addEventListener("pointerup", () => dragging = false);
@@ -460,6 +461,7 @@ async function startPreview() {
   });
 }
 $("back").onclick = () => location.reload();
+$("spinBtn").addEventListener("click", tap);
 $("preview").onclick = () => startPreview().catch(err => showError("No se pudo cargar la vista 3D: " + err.message));
 
 async function probeXR() {
@@ -512,16 +514,17 @@ function updateWelcome() {
   $("namePanel").hidden = !!savedPrize;
   $("privacyNote").hidden = !!savedPrize;
   $("enter").disabled = requestingCamera;
-  $("enter").textContent = savedPrize ? "Ver mi premio" : requestingCamera ? "Abriendo la cámara…" : cameraGranted
-    ? xrChecked && !xrSupported ? "Explorar en 3D" : "Descubrir la ruleta"
-    : "Entrar a Obsidia";
-  $("preview").hidden = !!savedPrize || !xrChecked || xrSupported || !cameraGranted;
+  $("enter").textContent = savedPrize ? "Ver mi premio" : requestingCamera ? "Abriendo la cámara…"
+    : xrChecked && !xrSupported ? "Jugar en 3D" : cameraGranted ? "Descubrir la ruleta" : "Entrar a Obsidia";
+  $("preview").hidden = true;
   if (savedPrize) {
     $("compat").textContent = "";
   } else if (!window.isSecureContext) {
     $("compat").textContent = "Abre esta experiencia desde un enlace seguro (HTTPS).";
   } else if (requestingCamera) {
     $("compat").textContent = "Acepta el permiso de cámara cuando aparezca en tu celular.";
+  } else if (xrChecked && !xrSupported) {
+    $("compat").textContent = "Este dispositivo no detecta el piso con AR real, pero puedes girar la ruleta en 3D y ganar tu premio. Para AR en el piso usa Chrome en un Android compatible.";
   } else if (!cameraGranted) {
     $("compat").textContent = "Tu cámara nos ayuda a encontrar un espacio donde colocar la ruleta.";
   } else if (!xrChecked) {
@@ -563,6 +566,7 @@ $("enter").onclick = () => {
     showResult(previousPrize, true, false);
     return;
   }
+  if (xrChecked && !xrSupported) { startPreview().catch(e => showError("No pudimos abrir el modelo: " + e.message)); return; }
   if (!cameraGranted) {
     if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !allowedByPolicy("camera")) {
       $("compat").textContent = "Abre el enlace HTTPS directamente en Chrome para Android para permitir la cámara.";
