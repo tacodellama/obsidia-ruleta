@@ -6,6 +6,27 @@
 <meta name="theme-color" content="#000000">
 <title>Obsidia · Ruleta en tu piso</title>
 <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,600;0,700;1,500;1,700&display=swap" rel="stylesheet">
+<script async src="https://cdn.jsdelivr.net/npm/es-module-shims@1.10.0/dist/es-module-shims.js"></script>
+<script>
+(function () {
+  function show(msg) {
+    var d = document.getElementById("diag");
+    if (!d) { d = document.createElement("div"); d.id = "diag";
+      d.style.cssText = "position:fixed;left:8px;right:8px;bottom:8px;z-index:99999;background:#2a0d0d;color:#ffd9d2;border:1px solid #8a3a30;border-radius:12px;padding:10px 12px;font:14px/1.35 system-ui,sans-serif;max-height:40vh;overflow:auto";
+      document.body.appendChild(d); }
+    d.textContent = msg;
+  }
+  window.__diag = show;
+  addEventListener("error", function (e) {
+    var t = e.target && (e.target.src || e.target.href);
+    show("Problema técnico: " + (e.message || ("no se pudo cargar " + t)) + " · " + navigator.userAgent.slice(0, 90));
+  }, true);
+  addEventListener("unhandledrejection", function (e) { show("Problema técnico: " + ((e.reason && e.reason.message) || e.reason)); });
+  setTimeout(function () {
+    if (!window.__ok) show("La página no pudo iniciar en este navegador. Ábrela directamente en Chrome (Android) o Safari (iPhone), no dentro de WhatsApp, Instagram o Facebook. " + navigator.userAgent.slice(0, 90));
+  }, 7000);
+})();
+</script>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
 <style>
 :root{color-scheme:dark;--line:rgba(220,224,230,.3);--mx:50%;
@@ -129,6 +150,7 @@ body.jugando #glow{opacity:1}
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+window.__ok = 1;
 
 const $ = id => document.getElementById(id);
 const MOVIL = /iPhone|iPad|Android/i.test(navigator.userAgent) || (navigator.maxTouchPoints > 1 && /Mac/i.test(navigator.platform));
