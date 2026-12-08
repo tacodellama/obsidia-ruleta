@@ -143,7 +143,7 @@ function safeName(value) {
   return value.trim().replace(/\s+/g, " ").slice(0, 40);
 }
 
-// Igual orden que PRIZES en functions/api/play.js. Conservar los premios de Obsidia.
+// Premios en el orden de las casillas de la ruleta Obsidia.
 const SECTORS = [
   { n: "5% DTO PIERCING", deg: 353.6, w: 57 },
   { n: "SORPRESA OBSIDIA", deg: 25.2, w: 6 },
@@ -170,16 +170,15 @@ let havePreviousHit = false;
 let reticle = null, curPhi = 0;
 const tempMatrix = new THREE.Matrix4(), camPos = new THREE.Vector3(), hitPos = new THREE.Vector3();
 
+// GitHub Pages: sitio estático. Los giros se realizan en el teléfono.
+// Si más adelante se necesita controlar participaciones entre dispositivos,
+// se deberá conectar una API externa segura.
 async function api(method) {
-  try {
-    const r = await fetch("/api/play", { method, credentials: "same-origin", cache: "no-store" });
-    if (!r.ok) throw new Error("API " + r.status);
-    return await r.json();
-  } catch (e) { console.warn("Sin servidor: sorteo en el celular", e); return sorteoLocal(method); }
+  return sorteoLocal(method);
 }
-// Modo sin servidor (GitHub Pages): el sorteo ocurre en el celular y se recuerda un premio por dispositivo.
-// Probabilidad en % por casilla, mismo orden que SECTORS (deben sumar 100). Las 3 doradas tienen 3 %.
-const LOCAL_P = [18, 3, 14, 14, 3, 13, 14, 3, 18];
+// Probabilidades según el ancho REAL de cada sector: 6 sectores negros de 57°,
+// 3 sectores dorados de 6°. Cada dorado tiene 6 / 360 = 1,67 % de probabilidad.
+const LOCAL_P = SECTORS.map(x => x.w);
 function sorteoLocal(method) {
   const saved = visitor.prize || "";
   if (method === "GET") return { played: !!saved, prize: saved, prizes: SECTORS.map(x => x.n), local: true };
@@ -228,7 +227,7 @@ function showError(msg) {
 async function buildWheel() {
   root = new THREE.Group(); root.visible = false; scene.add(root);
   wheel = new THREE.Group(); root.add(wheel);
-  // El GLB original viene embebido; NO lo sustituimos por un modelo temporal.
+  // Modelo 3D de Obsidia cargado desde la carpeta assets.
   const model = (await new GLTFLoader().loadAsync(new URL("./assets/ruleta.glb", document.baseURI).href)).scene;
   const bounds = new THREE.Box3().setFromObject(model);
   const sz = bounds.getSize(new THREE.Vector3()), c = bounds.getCenter(new THREE.Vector3());
@@ -278,7 +277,7 @@ function tickSpin() {
 async function tap() {
   if (!placed || spinning || done) return;
   spinning = true; $("move").hidden = true; hint("Registrando jugada…");
-  // No dar premios falsos si la función de Cloudflare/KV no responde.
+  // Verificar que el sorteo local devolvió un premio válido.
   const res = await api("POST");
   if (!res || typeof res.index !== "number") {
     spinning = false;
@@ -288,6 +287,9 @@ async function tap() {
   }
   if (res.played) return showResult(res.prize, true);
   const S = SECTORS[res.index] || SECTORS[0];
+  // Guardar el premio en cuanto se decide, incluso si se cierra la página
+  // antes de terminar la animación. "Vuelve a girar" no consume el intento.
+  if (!res.again && !S.again) storeVisitor({prize: S.n, date: new Date().toISOString()});
   const TAU = Math.PI * 2;
   const deg = S.deg + (Math.random() - .5) * S.w * .6;
   const mid = THREE.MathUtils.degToRad(deg);
