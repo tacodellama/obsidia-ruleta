@@ -84,12 +84,12 @@ h1{margin:.6rem 0 0;font-size:clamp(1.8rem,8vw,2.8rem);letter-spacing:.14em;line
       <div id="savedPrize"></div>
     </div>
     <button class="btn" id="enter" type="button">Entrar a Obsidia</button>
-    <p id="compat" role="status" aria-live="polite">Usaremos la cámara para encontrar un lugar donde colocar la ruleta.</p>
+    <p id="compat" role="status" aria-live="polite">Apunta al piso para colocar la ruleta en el mundo real.</p>
     <button class="help-toggle" id="helpBtn" type="button" aria-expanded="false" aria-controls="permissionHelp">¿Problemas para entrar?</button>
     <section id="permissionHelp" hidden aria-label="Ayuda con los permisos">
       <strong>¿La cámara no se abre?</strong>
-      <p>Abre el enlace directamente en Chrome para Android, no dentro de WhatsApp o Instagram.</p>
-      <p>Desde el icono junto a la dirección, entra a <b>Configuración del sitio → Cámara → Permitir</b>. Necesitas HTTPS y un celular compatible con ARCore/WebXR para colocar la ruleta en el piso.</p>
+      <p>Abre el enlace directamente en Chrome para Android. Las vistas internas de WhatsApp e Instagram suelen no ofrecer WebXR.</p>
+      <p>Chrome solicitará acceso al seguimiento del espacio al iniciar la experiencia AR. Si el permiso fue denegado, revisa <b>Configuración del sitio</b>. Necesitas HTTPS, un Android compatible y Servicios de Google Play para RA (ARCore). En iPhone con Safari esta función WebXR no está disponible.</p>
     </section>
     <button class="btn ghost" id="preview" hidden>Explorar en 3D (sin cámara)</button>
     <p class="privacy" id="privacyNote">Guardaremos tu nombre y tu premio solo en este navegador para recordártelos la próxima vez.</p>
@@ -154,8 +154,8 @@ const SECTORS = [
 ];
 const DEMO = SECTORS.map(x => x.n);
 const GLB_ALTURA = 1.4; // El modelo mide 1,4 m de alto una vez colocado en el suelo.
-const FLOOR_UP_MIN = 0.92;  // normal de superficie casi vertical => rechazar
-const STABLE_FRAMES = 9;   // Evita activar el botón con detecciones inestables.
+const FLOOR_UP_MIN = 0.90;  // Solo superficies aproximadamente horizontales; paredes excluidas.
+const STABLE_FRAMES = 5;   // Detectar una superficie estable sin obligar al usuario a quedarse inmóvil demasiado.
 let prizes = DEMO, status = null;
 let renderer, scene, camera, root, wheel;
 let placed = false, spinning = false, done = false, spin = null;
@@ -329,18 +329,23 @@ $("result").addEventListener("beforexrselect", e => e.preventDefault());
 function updateHitTest(frame) {
   const ref = renderer.xr.getReferenceSpace();
   let goodHit = null, goodPose = null;
+  let sawWall = false, sawAnyHit = false;
   if (hitSource && ref) {
     for (const hit of frame.getHitTestResults(hitSource)) {
       const pose = hit.getPose(ref);
       if (!pose) continue;
+      sawAnyHit = true;
       tempMatrix.fromArray(pose.transform.matrix);
-      // Y del plano de impacto apunta hacia arriba (normal). Las paredes se descartan.
+      // La orientación del resultado define la normal de la superficie (eje Y).
+      // |ny| próximo a 1: piso o mesa; próximo a 0: pared vertical.
       const ny = tempMatrix.elements[5];
-      if (ny < FLOOR_UP_MIN) continue;
+      if (Math.abs(ny) < FLOOR_UP_MIN) { sawWall = true; continue; }
       hitPos.setFromMatrixPosition(tempMatrix);
       renderer.xr.getCamera().getWorldPosition(camPos);
+      // Excluir techos / superficies por encima del usuario.
+      if (hitPos.y > camPos.y + 0.03) continue;
       const d = camPos.distanceTo(hitPos);
-      if (d < 0.35 || d > 4.0) continue;
+      if (d < 0.25 || d > 5.0) continue;
       goodHit = hit; goodPose = pose;
       break;
     }
@@ -349,7 +354,9 @@ function updateHitTest(frame) {
   if (!goodPose) {
     stability = 0; havePreviousHit = false; candidateReady = false; placementRequested = false;
     reticle.visible = false; $("place").disabled = true;
-    hint("Apunta al piso o a una mesa plana y mueve el celular despacio. Las paredes no se aceptan.");
+    hint(sawWall ? "Esa es una pared. Apunta hacia el piso o una mesa horizontal." :
+      sawAnyHit ? "Acerca un poco el celular y apunta hacia una superficie a tu altura o más baja." :
+      "Buscando piso… Apunta hacia abajo, con buena luz, y mueve el celular lentamente.");
     return;
   }
   currentHitPosition.set(
@@ -366,7 +373,7 @@ function updateHitTest(frame) {
   reticle.visible = true;
   reticle.material.color.setHex(candidateReady ? 0x65dfae : 0xe4c18e);
   $("place").disabled = !candidateReady;
-  hint(candidateReady ? "¡Superficie detectada! Toca «Colocar ruleta» o toca la pantalla." : "Superficie plana encontrada. Mantén el celular unos instantes.");
+  hint(candidateReady ? "¡Superficie encontrada! Toca «Colocar ruleta» o la pantalla." : "Encontré una superficie plana. Mantén el celular un instante.");
   if (!placementRequested || !candidateReady) return;
   placementRequested = false;
   placeAt(currentHitPosition);
@@ -404,8 +411,12 @@ async function startXR() {
     $("back").hidden = true;
     hint("Busca el piso moviendo el celular lentamente.");
 
+    if (typeof session.requestHitTestSource !== "function") {
+      throw new Error("El navegador admite RA, pero no WebXR Hit Test. Necesitas Chrome Android con ARCore actualizado.");
+    }
     const viewerSpace = await session.requestReferenceSpace("viewer");
     hitSource = await session.requestHitTestSource({ space: viewerSpace });
+    if (!hitSource) throw new Error("No se pudo iniciar la detección de superficies.");
     session.addEventListener("select", () => {
       if (!placed) {
         if (candidateReady) placementRequested = true;
@@ -476,27 +487,18 @@ async function probeXR() {
   }
   return { ok: false, reason };
 }
-// Experiencia de entrada natural. Los permisos los controla el navegador.
-let cameraGranted = false;
-let requestingCamera = false;
+// Entrada directa a WebXR: NO abrir una cámara de vídeo con getUserMedia antes de pedir AR.
+// El navegador / ARCore administra sus propios permisos durante requestSession().
 let xrSupported = false;
 let xrChecked = false;
 let xrReason = "";
-
+let openingXR = false;
 const policy = document.permissionsPolicy || document.featurePolicy;
 function allowedByPolicy(feature) {
-  try {return !policy || typeof policy.allowsFeature !== "function" || policy.allowsFeature(feature);}
-  catch {return true;}
-}
-function cameraErrorMessage(e) {
-  if (["NotAllowedError", "PermissionDeniedError", "SecurityError"].includes(e?.name))
-    return "La cámara está bloqueada. Revisa los permisos del sitio desde Chrome y vuelve a intentarlo.";
-  if (["NotFoundError", "DevicesNotFoundError"].includes(e?.name)) return "Este dispositivo no tiene una cámara disponible.";
-  if (["NotReadableError", "TrackStartError"].includes(e?.name)) return "La cámara está ocupada. Cierra las otras aplicaciones y vuelve a intentarlo.";
-  return "No pudimos abrir la cámara. " + (e?.message || "Prueba de nuevo.");
+  try { return !policy || typeof policy.allowsFeature !== "function" || policy.allowsFeature(feature); }
+  catch { return true; }
 }
 function getSavedPrize() {
-  // El registro en el servidor es prioritario cuando está disponible.
   if (status?.played && typeof status.prize === "string") return status.prize;
   return visitor.prize || "";
 }
@@ -513,34 +515,23 @@ function updateWelcome() {
   $("savedPrize").textContent = savedPrize;
   $("namePanel").hidden = !!savedPrize;
   $("privacyNote").hidden = !!savedPrize;
-  $("enter").disabled = requestingCamera;
-  $("enter").textContent = savedPrize ? "Ver mi premio" : requestingCamera ? "Abriendo la cámara…"
-    : xrChecked && !xrSupported ? "Jugar en 3D" : cameraGranted ? "Descubrir la ruleta" : "Entrar a Obsidia";
-  $("preview").hidden = true;
-  if (savedPrize) {
-    $("compat").textContent = "";
-  } else if (!window.isSecureContext) {
-    $("compat").textContent = "Abre esta experiencia desde un enlace seguro (HTTPS).";
-  } else if (requestingCamera) {
-    $("compat").textContent = "Acepta el permiso de cámara cuando aparezca en tu celular.";
-  } else if (xrChecked && !xrSupported) {
-    $("compat").textContent = "Este dispositivo no detecta el piso con AR real, pero puedes girar la ruleta en 3D y ganar tu premio. Para AR en el piso usa Chrome en un Android compatible.";
-  } else if (!cameraGranted) {
-    $("compat").textContent = "Tu cámara nos ayuda a encontrar un espacio donde colocar la ruleta.";
-  } else if (!xrChecked) {
-    $("compat").textContent = "Tu cámara está lista. Estamos comprobando la realidad aumentada.";
-  } else if (!xrSupported) {
-    $("compat").textContent = "Este dispositivo no admite detección real del piso. Puedes explorar el modelo en 3D sin participar.";
-  } else {
-    $("compat").textContent = "¡Todo listo! Encuentra un lugar en el piso para tu ruleta.";
-  }
+  $("enter").disabled = openingXR;
+  $("enter").textContent = savedPrize ? "Ver mi premio" : openingXR ? "Abriendo realidad aumentada…"
+    : xrChecked && !xrSupported ? "Ver por qué no abre la cámara" : "Encontrar un lugar para la ruleta";
+  // Vista 3D disponible solo cuando WebXR no está soportado, nunca fingir que detectó el piso.
+  $("preview").hidden = !!savedPrize || !xrChecked || xrSupported;
+  if (savedPrize) $("compat").textContent = "";
+  else if (!window.isSecureContext) $("compat").textContent = "Abre esta página con HTTPS para utilizar la realidad aumentada.";
+  else if (openingXR) $("compat").textContent = "Acepta los permisos de realidad aumentada que solicite el celular.";
+  else if (xrChecked && !xrSupported) $("compat").textContent = xrReason || "Este navegador no admite detección del piso.";
+  else $("compat").textContent = "Usaremos realidad aumentada para encontrar un piso o una superficie plana.";
 }
 $("helpBtn").onclick = () => {
   $("permissionHelp").hidden = !$("permissionHelp").hidden;
   $("helpBtn").setAttribute("aria-expanded", String(!$("permissionHelp").hidden));
 };
 $("visitorName").addEventListener("input", () => { $("nameError").hidden = true; });
-$("visitorName").addEventListener("keydown", (e) => {
+$("visitorName").addEventListener("keydown", e => {
   if (e.key === "Enter") { e.preventDefault(); $("visitorName").blur(); $("enter").click(); }
 });
 $("enter").onclick = () => {
@@ -550,7 +541,6 @@ $("enter").onclick = () => {
     showResult(savedPrize, true, false);
     return;
   }
-  // Mostrar el aviso nativo dentro de la misma pulsación que inicia la experiencia.
   const name = safeName($("visitorName").value);
   if (!name) {
     $("nameError").textContent = "Dinos tu nombre para continuar.";
@@ -559,53 +549,38 @@ $("enter").onclick = () => {
     return;
   }
   if (!visitor.name || visitor.name !== name) storeVisitor({name});
-  // Al actualizar el nombre, mostrar un premio anterior sin abrir la cámara.
   const previousPrize = getSavedPrize();
   if (previousPrize) {
     $("ui").hidden = false;
     showResult(previousPrize, true, false);
     return;
   }
-  if (xrChecked && !xrSupported) { startPreview().catch(e => showError("No pudimos abrir el modelo: " + e.message)); return; }
-  if (!cameraGranted) {
-    if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia || !allowedByPolicy("camera")) {
-      $("compat").textContent = "Abre el enlace HTTPS directamente en Chrome para Android para permitir la cámara.";
-      $("permissionHelp").hidden = false;
-      $("helpBtn").setAttribute("aria-expanded", "true");
-      return;
-    }
-    requestingCamera = true;
-    updateWelcome();
-    navigator.mediaDevices.getUserMedia({ audio:false, video:{ facingMode:{ideal:"environment"} } })
-      .then(stream => {
-        stream.getTracks().forEach(track => track.stop());
-        requestingCamera = false;
-        cameraGranted = true;
-        updateWelcome();
-      }).catch(e => {
-        requestingCamera = false;
-        cameraGranted = false;
-        updateWelcome();
-        $("compat").textContent = cameraErrorMessage(e);
-        $("permissionHelp").hidden = false;
-        $("helpBtn").setAttribute("aria-expanded", "true");
-      });
+  if (!window.isSecureContext || !navigator.xr || !allowedByPolicy("xr-spatial-tracking")) {
+    $("compat").textContent = !window.isSecureContext ? "Necesitas abrir el enlace mediante HTTPS." :
+      !allowedByPolicy("xr-spatial-tracking") ? "El sitio bloquea XR espacial. Abre el enlace directo en Chrome, no dentro de otra aplicación." :
+      "Este navegador no dispone de WebXR. Usa Chrome en Android con ARCore.";
+    $("permissionHelp").hidden = false;
+    $("helpBtn").setAttribute("aria-expanded", "true");
     return;
   }
-  if (!xrChecked) {
-    $("compat").textContent = "Estamos terminando de comprobar la cámara; vuelve a tocar en un momento.";
+  if (xrChecked && !xrSupported) {
+    $("compat").textContent = xrReason;
+    $("permissionHelp").hidden = false;
+    $("helpBtn").setAttribute("aria-expanded", "true");
     return;
   }
-  if (!xrSupported) { startPreview().catch(e => showError("No pudimos abrir el modelo: " + e.message)); return; }
-  if (!allowedByPolicy("xr-spatial-tracking")) {
-    $("compat").textContent = "El navegador está bloqueando la realidad aumentada. Abre este enlace en Chrome.";
-    return;
-  }
-  $("enter").disabled = true;
-  // WebXR requiere este gesto directo. No se hace await antes de requestSession.
+  // LLAMADA DIRECTA durante el clic: no await ni getUserMedia antes de requestSession.
+  openingXR = true;
+  updateWelcome();
   startXR().catch(err => {
-    console.error("No se pudo iniciar WebXR", err);
-    showError("No pudimos abrir la realidad aumentada. Acepta el permiso de RA en Chrome y verifica ARCore. " + (err?.message || ""));
+    openingXR = false;
+    console.error("WebXR no pudo comenzar", err);
+    const detail = err?.name === "NotSupportedError"
+      ? "El dispositivo no admite la detección de superficies WebXR Hit Test."
+      : err?.name === "NotAllowedError" || err?.name === "SecurityError"
+      ? "El permiso para rastrear el espacio fue rechazado o está bloqueado en el navegador."
+      : (err?.message || "Error desconocido al iniciar la cámara de RA.");
+    showError("No pudimos iniciar la realidad aumentada. " + detail + " Abre este enlace HTTPS directamente en Chrome Android y comprueba que ARCore esté actualizado.");
   });
 };
 updateWelcome();
@@ -613,7 +588,7 @@ probeXR().then(xr => {
   xrChecked = true;
   xrSupported = !!xr.ok;
   xrReason = xr.reason;
-  updateWelcome();
+  if (!openingXR) updateWelcome();
 });
 
 // Brillo cromado original de la identidad de Obsidia.
