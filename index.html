@@ -56,6 +56,8 @@ h1{margin:.6rem 0 0;font-size:clamp(1.8rem,8vw,2.8rem);letter-spacing:.14em;line
 #actions{display:flex;gap:.6rem;align-items:center;justify-content:center;flex-wrap:wrap;pointer-events:none}
 #actions .btn{pointer-events:auto}
 #place{background:#e0c38b;color:#17110a;min-width:190px}
+#place:disabled{background:#4a4540;color:#bbb2a6;cursor:not-allowed;opacity:.7}
+#scanDetails{margin:0 auto .55rem;padding:.25rem .65rem;border-radius:9px;color:#ded9ca;background:rgba(0,0,0,.50);font: .87rem/1.35 system-ui,sans-serif;text-align:center;max-width:350px}
 #move,#back{font-size:1.01rem;padding:.6rem 1.2rem}
 #result{position:fixed;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.84);padding:1.25rem;pointer-events:auto}
 .card{max-width:420px;width:100%;text-align:center;padding:2rem 1.4rem;border:1px solid var(--line);border-radius:26px;background:linear-gradient(160deg,#161617,#050505)}
@@ -100,6 +102,7 @@ h1{margin:.6rem 0 0;font-size:clamp(1.8rem,8vw,2.8rem);letter-spacing:.14em;line
 <div id="ar" hidden></div>
 <div id="ui" hidden>
   <p id="hint" aria-live="polite"></p>
+  <p id="scanDetails" hidden aria-live="polite"></p>
   <div id="actions">
     <button class="btn" id="place" disabled hidden>Colocar ruleta aquí</button>
     <button class="btn ghost" id="move" hidden>Volver a colocar</button>
@@ -157,17 +160,18 @@ const SECTORS = [
 ];
 const DEMO = SECTORS.map(x => x.n);
 const GLB_ALTURA = 1.4; // El modelo mide 1,4 m de alto una vez colocado en el suelo.
-const FLOOR_UP_MIN = 0.90;  // Solo superficies aproximadamente horizontales; paredes excluidas.
-const STABLE_FRAMES = 5;   // Detectar una superficie estable sin obligar al usuario a quedarse inmóvil demasiado.
+const FLOOR_UP_MIN = 0.72;  // Rechaza paredes, tolera pendientes suaves y errores en normales.
+const STABLE_FRAMES = 2;    // Dos muestras válidas bastan. ARCore ya valida la geometría.
 let prizes = DEMO, status = null;
 let renderer, scene, camera, root, wheel;
 let placed = false, spinning = false, done = false, spin = null;
-let currentSession = null, hitSource = null, anchor = null;
+let currentSession = null, hitSources = [], anchor = null;
 let candidateResult = null, candidateReady = false, stability = 0, placementRequested = false;
 let currentHitPosition = new THREE.Vector3();
 let previousHitPosition = new THREE.Vector3();
 let havePreviousHit = false;
 let reticle = null, curPhi = 0;
+let scanStarted = 0, lastScanDetails = 0, scanError = "";
 const tempMatrix = new THREE.Matrix4(), camPos = new THREE.Vector3(), hitPos = new THREE.Vector3();
 
 // GitHub Pages: sitio estático. Los giros se realizan en el teléfono.
@@ -318,7 +322,8 @@ function resetPlacement() {
   candidateResult = null; candidateReady = false;
   stability = 0; havePreviousHit = false; placementRequested = false;
   $("move").hidden = true;
-  $("place").hidden = false; $("place").disabled = true;
+  $("place").hidden = true; $("place").disabled = true;
+  $("scanDetails").hidden = false;
   hint("Mueve el celular lentamente apuntando al piso.");
 }
 $("place").addEventListener("click", () => { if (candidateReady && !placed) placementRequested = true; });
@@ -331,63 +336,97 @@ $("replay").addEventListener("click", () => {
 $("actions").addEventListener("beforexrselect", e => e.preventDefault());
 $("result").addEventListener("beforexrselect", e => e.preventDefault());
 
+// Diagnóstico: muestra información comprobable de ARCore sin inventar un piso.
+function scanDetails(text) {
+  const now = performance.now();
+  if (now - lastScanDetails < 900) return;
+  lastScanDetails = now;
+  $("scanDetails").textContent = text;
+  $("scanDetails").hidden = false;
+}
+
 function updateHitTest(frame) {
   const ref = renderer.xr.getReferenceSpace();
   let goodHit = null, goodPose = null;
-  let sawWall = false, sawAnyHit = false;
-  if (hitSource && ref) {
-    for (const hit of frame.getHitTestResults(hitSource)) {
-      const pose = hit.getPose(ref);
-      if (!pose) continue;
-      sawAnyHit = true;
-      tempMatrix.fromArray(pose.transform.matrix);
-      // La orientación del resultado define la normal de la superficie (eje Y).
-      // |ny| próximo a 1: piso o mesa; próximo a 0: pared vertical.
-      const ny = tempMatrix.elements[5];
-      if (Math.abs(ny) < FLOOR_UP_MIN) { sawWall = true; continue; }
-      hitPos.setFromMatrixPosition(tempMatrix);
-      renderer.xr.getCamera().getWorldPosition(camPos);
-      // Excluir techos / superficies por encima del usuario.
-      if (hitPos.y > camPos.y + 0.03) continue;
-      const d = camPos.distanceTo(hitPos);
-      if (d < 0.25 || d > 5.0) continue;
-      goodHit = hit; goodPose = pose;
-      break;
+  let rawCount = 0, horizontalCount = 0, sawWall = false, sawNear = false;
+  let poseCount = 0;
+  if (ref) {
+    for (const source of hitSources) {
+      let results;
+      try { results = frame.getHitTestResults(source); }
+      catch (e) { scanError = e.message || String(e); continue; }
+      rawCount += results.length;
+      for (const hit of results) {
+        const pose = hit.getPose(ref);
+        if (!pose) continue;
+        poseCount++;
+        tempMatrix.fromArray(pose.transform.matrix);
+        // La segunda columna de la matriz es la normal local Y de la superficie.
+        // Se rechazan paredes aun cuando se usa una segunda trayectoria de escaneo.
+        const up = Math.abs(tempMatrix.elements[5]);
+        if (up < FLOOR_UP_MIN) { sawWall = true; continue; }
+        horizontalCount++;
+        hitPos.setFromMatrixPosition(tempMatrix);
+        renderer.xr.getCamera().getWorldPosition(camPos);
+        // El techo no es una superficie donde colocar una ruleta.
+        if (hitPos.y > camPos.y - 0.05) continue;
+        const d = camPos.distanceTo(hitPos);
+        if (d < 0.12 || d > 8) { sawNear = true; continue; }
+        goodHit = hit; goodPose = pose;
+        break;
+      }
+      if (goodPose) break;
     }
   }
   candidateResult = goodHit;
   if (!goodPose) {
     stability = 0; havePreviousHit = false; candidateReady = false; placementRequested = false;
-    reticle.visible = false; $("place").disabled = true;
-    hint(sawWall ? "Esa es una pared. Apunta hacia el piso o una mesa horizontal." :
-      sawAnyHit ? "Acerca un poco el celular y apunta hacia una superficie a tu altura o más baja." :
-      "Buscando piso… Apunta hacia abajo, con buena luz, y mueve el celular lentamente.");
+    if (reticle) reticle.visible = false;
+    $("place").disabled = true; $("place").hidden = true;
+    const age = (performance.now() - scanStarted) / 1000;
+    if (scanError) {
+      hint("El navegador no puede obtener los resultados del sensor de superficies.");
+      scanDetails("Error WebXR: " + scanError.slice(0,100));
+    } else if (horizontalCount > 0) {
+      hint("Se detectó una superficie, pero está demasiado alta, cerca o lejos. Ajusta la inclinación.");
+      scanDetails(`Detecciones: ${rawCount} · Horizontales: ${horizontalCount} · Fuera de rango`);
+    } else if (sawWall) {
+      hint("Se detectó una superficie vertical. Busca el piso o una mesa.");
+      scanDetails(`Detecciones: ${rawCount} · Horizontales: 0`);
+    } else {
+      hint(age > 8
+        ? "ARCore aún no reconoce el piso. Encuadra las juntas de las baldosas o una alfombra, con buena luz, y muévete lentamente."
+        : "Buscando piso… Apunta hacia las juntas y mueve el celular lentamente.");
+      scanDetails(`AR activo · Detecciones de superficies: ${rawCount} · Poses: ${poseCount}`);
+    }
     return;
   }
-  currentHitPosition.set(
-    goodPose.transform.position.x,
-    goodPose.transform.position.y,
-    goodPose.transform.position.z
-  );
-  if (havePreviousHit && currentHitPosition.distanceTo(previousHitPosition) < .10) stability++;
+  currentHitPosition.set(goodPose.transform.position.x,
+                         goodPose.transform.position.y,
+                         goodPose.transform.position.z);
+  if (havePreviousHit && currentHitPosition.distanceTo(previousHitPosition) < .35) stability++;
   else stability = 1;
-  havePreviousHit = true; previousHitPosition.copy(currentHitPosition);
+  havePreviousHit = true;
+  previousHitPosition.copy(currentHitPosition);
   candidateReady = stability >= STABLE_FRAMES;
   reticle.position.copy(currentHitPosition);
   reticle.position.y += .008;
   reticle.visible = true;
   reticle.material.color.setHex(candidateReady ? 0x65dfae : 0xe4c18e);
   $("place").disabled = !candidateReady;
-  hint(candidateReady ? "¡Superficie encontrada! Toca «Colocar ruleta» o la pantalla." : "Encontré una superficie plana. Mantén el celular un instante.");
+  $("place").hidden = !candidateReady;
+  hint(candidateReady ? "¡Piso encontrado! Toca «Colocar ruleta aquí»." : "Superficie encontrada. Mantén la cámara apuntando un instante.");
+  scanDetails(`Superficie horizontal reconocida · ${rawCount} detección(es)`);
   if (!placementRequested || !candidateReady) return;
   placementRequested = false;
   placeAt(currentHitPosition);
-  // Un ancla real es preferible si el navegador implementa WebXR Anchors.
+  $("scanDetails").hidden = true;
+  // Si WebXR Anchors está disponible, fija todavía mejor la posición de la ruleta.
   if (typeof goodHit.createAnchor === "function") {
     goodHit.createAnchor().then(a => {
       if (placed) anchor = a;
       else a.delete?.();
-    }).catch(err => console.debug("Anclaje opcional no disponible; se usa el espacio WebXR local", err));
+    }).catch(err => console.debug("Anclaje no disponible; se conserva posición local", err));
   }
 }
 
@@ -411,7 +450,7 @@ async function startXR() {
     await buildWheel();
     $("welcome").hidden = true;
     $("ui").hidden = false;
-    $("place").hidden = false; $("place").disabled = true;
+    $("place").hidden = true; $("place").disabled = true;
     $("move").hidden = true;
     $("back").hidden = true;
     hint("Busca el piso moviendo el celular lentamente.");
@@ -420,8 +459,29 @@ async function startXR() {
       throw new Error("El navegador admite RA, pero no WebXR Hit Test. Necesitas Chrome Android con ARCore actualizado.");
     }
     const viewerSpace = await session.requestReferenceSpace("viewer");
-    hitSource = await session.requestHitTestSource({ space: viewerSpace });
-    if (!hitSource) throw new Error("No se pudo iniciar la detección de superficies.");
+    // Rayo central y rayos ligeramente inclinados que buscan juntas y bordes
+    // del piso. Todos los resultados se validan como horizontales antes de colocar.
+    const center = await session.requestHitTestSource({ space: viewerSpace });
+    if (!center) throw new Error("No se pudo iniciar la detección de superficies.");
+    hitSources = [center];
+    if (typeof XRRay !== "undefined") {
+      for (const direction of [
+        {x: 0, y: -0.30, z: -1, w: 0},
+        {x: -0.22, y: -0.18, z: -1, w: 0},
+        {x: 0.22, y: -0.18, z: -1, w: 0}
+      ]) {
+        try {
+          const source = await session.requestHitTestSource({
+            space: viewerSpace,
+            offsetRay: new XRRay({x:0, y:0, z:0, w:1}, direction)
+          });
+          if (source) hitSources.push(source);
+        } catch (e) { console.debug("Rayo auxiliar no disponible:", e); }
+      }
+    }
+    scanStarted = performance.now();
+    $("scanDetails").hidden = false;
+    scanDetails("AR activo · Preparando escaneo de superficies…");
     session.addEventListener("select", () => {
       if (!placed) {
         if (candidateReady) placementRequested = true;
@@ -430,7 +490,8 @@ async function startXR() {
       }
     });
     session.addEventListener("end", () => {
-      hitSource?.cancel?.();
+      for (const source of hitSources) source?.cancel?.();
+      hitSources = [];
       anchor?.delete?.(); anchor = null;
       renderer?.setAnimationLoop(null);
       location.reload();

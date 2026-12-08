@@ -1,32 +1,20 @@
-# OBSIDIA — archivos para GitHub Pages
+# Obsidia AR: versión con diagnóstico de piso
 
-Este paquete permite publicar la página sin servidor de aplicaciones. **Sube los archivos y la carpeta, no el ZIP**.
+Versión experimental que conserva la ruleta y los premios originales, con mejoras en la detección real de superficies WebXR.
 
-## Archivos que deben aparecer en GitHub
+## Subir a GitHub
 
-```
-index.html
-assets/
-  ruleta.glb
-.nojekyll
-README.md
-```
+1. **No subas este ZIP sin descomprimir.**
+2. En tu repositorio `tacodellama/obsidia-ruleta`, sustituye **`index.html`** por este archivo.
+3. Conserva o sube la carpeta `assets` con `assets/ruleta.glb`.
+4. Confirma la actualización (Commit changes). En Settings → Pages, comprueba que se publicó la nueva versión.
+5. Abre https://tacodellama.github.io/obsidia-ruleta/?v=2 en Chrome Android para evitar mostrar una copia anterior en caché.
 
-`index.html` y `assets` son indispensables. `.nojekyll` y `README.md` son opcionales. No muevas `ruleta.glb` fuera de `assets` porque la página lo busca en `./assets/ruleta.glb`.
+## Cómo probar y entender el diagnóstico
 
-## Publicar
+- **AR activo · Detecciones: 0**: el navegador inicia la cámara, pero ARCore no devuelve ninguna intersección con una superficie. Prueba con buena luz, superficies con texturas y movimientos lentos. Verifica actualizaciones de Servicios de Google Play para RA y Chrome.
+- **Detecciones > 0 · Horizontales: 0**: se detecta algo, pero no corresponde a piso/mesa horizontal según la orientación medida.
+- **Superficie horizontal reconocida**: aparecerá una marca y el botón «Colocar ruleta aquí» se habilitará.
+- En celulares sin WebXR compatible no existe una forma fiable de simular el piso sin perder el anclaje real.
 
-1. Descarga el ZIP y extráelo en tu PC.
-2. Abre tu repositorio en github.com y elige **Add file → Upload files**.
-3. Arrastra el archivo `index.html` y la carpeta `assets` con el modelo dentro. Puedes añadir el README y `.nojekyll`; algunos gestores ocultan archivos que comienzan por punto.
-4. Pulsa **Commit changes**.
-5. En **Settings → Pages**, configura **Deploy from a branch**, rama **main** y carpeta **/ (root)**. Pulsa Save.
-6. Obtén tu URL exacta en Settings → Pages → **Visit site**. Si el repositorio se llama `obsidia-ruleta` y tu usuario es `tacodellama`, será `https://tacodellama.github.io/obsidia-ruleta/`.
-
-## Funciones y limitaciones
-
-- Incluye una ruleta 3D y su modelo GLB como archivo separado.
-- Detecta superficies mediante **WebXR Hit Test**, cuando el dispositivo es compatible: generalmente Chrome para Android con soporte ARCore. No está garantizado en cualquier celular y Safari iOS no ofrece esta API de forma nativa.
-- Guarda nombre y premio en el **navegador del mismo dispositivo** (`localStorage`). No impide de forma segura que una persona juegue desde otro dispositivo o borre los datos.
-- Muestra validez de premios hasta el **20 de diciembre de 2026**, solo como aviso informativo.
-- Si necesitas prevenir participaciones múltiples o validar premios en un servidor, debes conectar un backend adicional; GitHub Pages no ejecuta funciones Cloudflare KV.
+No se ha probado la detección física en tu modelo de celular; la cámara y los sensores requieren una prueba real. El sitio es estático de GitHub Pages: el nombre/premio se guardan localmente, no en un servidor.
