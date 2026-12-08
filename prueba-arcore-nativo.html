@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0d0b09">
+  <title>Obsidia · Prueba de ARCore nativo</title>
+  <style>
+    * {box-sizing:border-box}
+    body { margin:0;min-height:100dvh; background:radial-gradient(circle at 50% 4%,#362b1b 0,#11100e 37%,#080809 76%);color:#f1e6d8;font-family:Georgia,serif;display:grid;place-items:center;padding:26px 18px }
+    main {width:min(100%,440px);text-align:center;padding:40px 24px;border:1px solid #8d6c3a66;border-radius:24px;background:#111010e8;box-shadow:0 18px 70px #0008}
+    .mark{font-size:38px;color:#dfbc76;margin-bottom:4px}
+    h1{letter-spacing:.22em;font-size:1.9rem;font-weight:normal;margin:0;color:#f7e1b0}
+    .sub{font-size:1.32rem;font-style:italic;margin:12px 0 24px}
+    p{line-height:1.55;color:#d4c9b8}
+    a.btn{display:block;background:linear-gradient(105deg,#f8ecc8,#d1a756 60%,#f8e9b9);color:#231911;text-decoration:none;font-size:1.13rem;font-weight:bold;border-radius:28px;padding:16px 12px;margin:23px 0 14px;min-height:54px}
+    a.btn:focus-visible{outline:3px solid white;outline-offset:4px}
+    .note{font-size:.94rem;color:#b7aca1;line-height:1.55}
+    .status{background:#22201b;border:1px solid #6d5c43;border-radius:12px;padding:12px;text-align:left;font:14px/1.45 system-ui,sans-serif;margin-top:19px}
+    .footer{font-size:.86rem;color:#ad9674;margin-top:22px}
+  </style>
+</head>
+<body>
+ <main>
+   <div class="mark">✦</div>
+   <h1>OBSIDIA</h1>
+   <div class="sub">Ruleta botánica</div>
+   <p>Descubre la ruleta sobre el suelo real usando el visor de realidad aumentada de tu celular Android.</p>
+   <a class="btn" id="start" href="#">Ver la ruleta en mi espacio</a>
+   <div class="note">Apunta al piso y mueve el celular lentamente para que ARCore detecte una superficie. El modelo debe quedar fijo en el lugar donde lo coloques.</div>
+   <div class="status" id="status" role="status" aria-live="polite">Comprobando el modelo y la compatibilidad…</div>
+   <div class="footer">Prueba de colocación · No activa el sorteo ni los premios</div>
+ </main>
+ <script>
+ (()=>{
+   const status = document.getElementById('status');
+   const start = document.getElementById('start');
+   const model = new URL('./assets/ruleta.glb', location.href).href;
+   const fallback = new URL(location.pathname + '?sin-ar=1', location.href).href;
+   const android = /Android/i.test(navigator.userAgent);
+   const intent = 'intent://arvr.google.com/scene-viewer/1.0?' +
+        'file=' + encodeURIComponent(model) + '&mode=ar_only' +
+        '&title=' + encodeURIComponent('Ruleta botánica · Obsidia') +
+        '&resizable=false&enable_vertical_placement=false' +
+        '#Intent;scheme=https;package=com.google.ar.core;' +
+        'action=android.intent.action.VIEW;' +
+        'S.browser_fallback_url=' + encodeURIComponent(fallback) + ';end;';
+   start.href = intent;
+   if (!android) {
+     start.removeAttribute('href');
+     start.setAttribute('aria-disabled','true');
+     status.textContent = 'Esta prueba utiliza el visor ARCore nativo de Android. Para iPhone hay que preparar una variante con AR Quick Look.';
+     return;
+   }
+   if (!window.isSecureContext) {
+     status.textContent = 'Abre esta página desde un enlace HTTPS de GitHub Pages, no como un archivo local.';
+     return;
+   }
+   if (new URLSearchParams(location.search).has('sin-ar')) {
+     status.textContent = 'El sistema no pudo iniciar ARCore. Comprueba que tu celular sea compatible, que Google Play Services for AR esté actualizado y que estés usando Chrome, no el navegador dentro de WhatsApp.';
+     return;
+   }
+   // La búsqueda de la ruta es informativa; iniciar AR conserva la pulsación directa.
+   fetch(model, {method:'HEAD', cache:'no-store'}).then(response=>{
+     status.textContent = response.ok
+       ? 'Modelo encontrado. Toca el botón para abrir el visor AR nativo de Google.'
+       : 'No se encontró assets/ruleta.glb (HTTP ' + response.status + '). Súbelo junto a este HTML para que la prueba funcione.';
+   }).catch(()=>{
+     status.textContent = 'No se pudo verificar el modelo. Asegúrate de publicar assets/ruleta.glb en el mismo repositorio.';
+   });
+ })();
+ </script>
+</body>
+</html>
